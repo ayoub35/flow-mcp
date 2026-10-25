@@ -550,3 +550,6 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   and swallowed the Save click for 30 s, so a 6-image agent batch fell back to one by one. setAgentSettings now clears
   backdrops before Save, retries once after Escape, and finally fires the button's click handler (dispatchEvent).
   Type-checked and built; not yet seen live.
+  Same evening, a few minutes after that refusal, the user asked to retry: clip 1 alone went through, then clips 2-6
+  were queued; clip 2 went through and clip 3 was refused again (4-6 cancelled). So on a high-volume day the account
+  allows only a couple of generations at a time before refusing again; stop for the day rather than retrying.
