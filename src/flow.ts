@@ -1375,7 +1375,17 @@ async function setAgentSettings(page: Page, confirm: "Always" | "Never", imageAs
       await pickAgentImageModel(page);
     }
     await pause(page, 300);
-    await page.getByRole("button", { name: "Save", exact: true }).click();
+    // A menu can leave its backdrop over the panel: on 2026-10-25 the image-model menu's settings-menu-backdrop
+    // swallowed the Save click for 30 s and a whole batch fell back to one by one. Clear it, retry once, and as a last
+    // resort fire the button's own click handler.
+    await clearBackdrops(page);
+    const save = page.getByRole("button", { name: "Save", exact: true });
+    const clicked = () => save.click({ timeout: 5000 }).then(() => true, () => false);
+    if (!(await clicked())) {
+      await page.keyboard.press("Escape").catch(() => {});
+      await clearBackdrops(page);
+      if (!(await clicked())) await save.dispatchEvent("click");
+    }
     await pause(page, 1200);
   } finally {
     // Saved or not, never leave the panel covering the composer: the next step needs the Agent button.

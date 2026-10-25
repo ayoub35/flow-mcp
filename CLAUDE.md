@@ -541,3 +541,12 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
 - AGENT MASS TEST (2026-10-25, a supplement pouch as the one reference, cut out of an ad with headless Chrome): 15 x 1:1
   in 212 s and 10 x 9:16 in 202 s, 25/25 from the agent, no failures, no flag, 0 credits. The pouch came out on-model in
   every scene; its fine print smudges when the pouch is small in frame, the big wordmark stays sharp.
+- FLAGGED BY DAILY VOLUME (2026-10-25): after ~50 generations from the tool's Chrome in one day (25 + 15 agent images,
+  ~8 single images, 6 one-by-one keyframes), the FIRST video clip of a 6-clip job was refused with "unusual activity"
+  (Flow quoted 12 credits; nothing charged). The new handling cancelled the other 5 at once. So the flag is not only
+  about pace between jobs: a day's total volume from the automated profile counts too. Big days should be split
+  across days or teammates' own accounts.
+- AGENT SETTINGS SAVE BLOCKED (same day): after pickAgentImageModel, a `settings-menu-backdrop` stayed over the panel
+  and swallowed the Save click for 30 s, so a 6-image agent batch fell back to one by one. setAgentSettings now clears
+  backdrops before Save, retries once after Escape, and finally fires the button's click handler (dispatchEvent).
+  Type-checked and built; not yet seen live.
