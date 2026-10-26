@@ -50,6 +50,8 @@ export interface Job {
   error?: string;
   // Scene numbers a batch still could not make after all its own retries; flow_retry redoes just these.
   failed_scenes?: number[];
+  // Set once the page was reloaded after an "unusual activity" refusal of this job, so it is retried at most once.
+  reloaded?: boolean;
   createdAt: string;
   finishedAt?: string;
 }
@@ -65,6 +67,8 @@ const PAUSE_MIN_MS = Number(process.env.FLOW_MCP_PAUSE_MIN_S ?? 25) * 1000;
 const PAUSE_MAX_MS = Number(process.env.FLOW_MCP_PAUSE_MAX_S ?? 70) * 1000;
 const IMAGE_PAUSE_MIN_MS = Number(process.env.FLOW_MCP_IMAGE_PAUSE_MIN_S ?? 25) * 1000;
 const IMAGE_PAUSE_MAX_MS = Number(process.env.FLOW_MCP_IMAGE_PAUSE_MAX_S ?? 35) * 1000;
+// After the reload that follows an "unusual activity" refusal: 60-90 s before trying again.
+const RELOAD_WAIT_MS = Number(process.env.FLOW_MCP_RELOAD_WAIT_S ?? 60) * 1000;
 
 export class JobQueue {
   private jobs = new Map<string, Job>();
@@ -72,7 +76,13 @@ export class JobQueue {
   private lastFinished = 0;
   pausedReason: string | null = null;
 
-  constructor(private runner: JobRunner) {}
+  // onFlagged reloads the Flow page. The user's call (2026-10-26, "add a step when it says unusual activity to refresh
+  // the website from now on"): twice that day a refused clip went through right after a manual reload of a tab that
+  // had been open for hours. It is used ONCE per refused job; a refusal right after a reload stops the queue as before.
+  constructor(
+    private runner: JobRunner,
+    private onFlagged?: () => Promise<void>,
+  ) {}
 
   add(params: SceneParams): Job {
     const job: Job = {
@@ -153,7 +163,21 @@ export class JobQueue {
           const retryable = /agent finished without creating/i.test(job.error);
           job.status = retryable && job.attempts <= (job.params.retries ?? 1) ? "queued" : "failed";
           // Once Google's abuse check has refused one generation, every queued job would only knock again.
-          if (/unusual activity/i.test(job.error)) {
+          // job.credits holds Flow's quote from before the run; a refused or failed tile is not charged.
+          if (/unusual activity|nothing was charged|does not keep the charge|refunds the charge/i.test(job.error)) job.credits = 0;
+          if (/unusual activity/i.test(job.error) && this.onFlagged && !job.reloaded) {
+            job.reloaded = true;
+            job.note = [job.note, "Flow said unusual activity: reloaded the page and tried this once more"].filter(Boolean).join(" · ");
+            this.pausedReason = "Flow flagged unusual activity: reloading the page, then trying this job once more";
+            await this.onFlagged().catch(() => {});
+            // A person would not click Generate again the second the page is back.
+            await new Promise((r) => setTimeout(r, RELOAD_WAIT_MS * (1 + Math.random() / 2)));
+            this.pausedReason = null;
+            job.status = "queued";
+            job.error = undefined;
+            job.attempts = Math.max(0, job.attempts - 1);
+          } else if (/unusual activity/i.test(job.error)) {
+            if (job.reloaded) job.error = `${job.error} (refused again right after a page reload, so the queue stopped)`;
             for (const other of this.list().filter((j) => j.status === "queued")) {
               other.status = "cancelled";
               other.error = "Cancelled: Flow flagged unusual activity on an earlier job in the queue.";

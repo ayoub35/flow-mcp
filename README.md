@@ -206,6 +206,7 @@ agree on what is running. That API listens on 127.0.0.1 only and needs a per-run
 | `flow_voices` | Narrator voices available, and whether a Google key is set up |
 | `flow_captions` | Burn spoken-word captions into any video, landscape or vertical, in one of five styles, at any height and size, in normal, capital or lowercase letters, in about 100 languages; returns the transcript so a misheard word can be fixed and the call repeated (local whisper.cpp, Chrome and FFmpeg, no credits) |
 | `flow_transcribe` | Hear the words in any video or audio on your computer, with each word's start and end time (local whisper.cpp, free) |
+| `flow_cut` | Edit an ad from a shot list: trims, punch-in zooms aimed at a face, flash / zoom / fade entrances, whooshes and word-by-word captions. Renders a finished MP4, or writes a CapCut project (CapCut's own transitions, caption text and library music) that appears on CapCut's home screen for an editor to finish, or both from the same cut (local, no credits). Windows CapCut 9.6; see `capcut/` |
 | `flow_assemble` | Join clips into one MP4 (a project's clips, or any you list, in order) with optional music and voiceover, and separate volume for the clips' own sound. A voiceover can also be built line by line (`voice_lines`), each line cut from a take and placed at its own moment, for narration timed to on-screen titles (local FFmpeg, no credits) |
 
 **Continuity between shots:** `chain_previous` (this clip starts on the last frame of the previous

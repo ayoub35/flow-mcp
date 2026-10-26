@@ -553,3 +553,71 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   Same evening, a few minutes after that refusal, the user asked to retry: clip 1 alone went through, then clips 2-6
   were queued; clip 2 went through and clip 3 was refused again (4-6 cancelled). So on a high-volume day the account
   allows only a couple of generations at a time before refusing again; stop for the day rather than retrying.
+- STILL FLAGGED THE NEXT MORNING (2026-10-26): about 38 free images through agent mode went through without a single
+  refusal (statics, 4 characters, 20 keyframes), then the FIRST video clip of an 18-clip queue was refused at once
+  (credits unchanged at 784; the queue cancelled the other 17 as designed). Both days the images kept working while
+  video was refused, so a flag can sit on video generation for well over a night and image success says nothing
+  about it. On a video day, run the clips BEFORE the day's image work, and after a video refusal wait a full day.
+  The refusal message used to say "refused this image" for clips and the job kept Flow's quote as `credits`;
+  both fixed (job.credits = 0 on a refusal).
+  A few minutes later the USER asked to reload the Flow tab and go ahead: after a plain reload (same tab, ?hl=en) the
+  very same clip rendered and the queue carried on. That tab had been open all morning through several agent sessions,
+  so the refusal may have been tied to the stale page session rather than to the account. It happened again later
+  that day, and the USER then asked for it to be automatic ("add a step when it says unusual activity to refresh the
+  website from now on"), knowing it may lengthen a block on their account. Built with a hard limit: JobQueue gets an
+  onFlagged hook (core passes chrome.ts reloadFlowPage). On a refusal the queue reloads the Flow tab ONCE for that job,
+  waits 60-90 s (FLOW_MCP_RELOAD_WAIT_S), and runs the job again; a refusal right after that reload stops the queue and
+  cancels the rest exactly as before. Never widen this into repeated retries or anything that disguises the browser:
+  that would be evading the abuse check. Offline-tested with a fake runner (once -> retried and done; twice in a row ->
+  stopped, rest cancelled; two separate refusals -> one reload each).
+- PROMPT BOX COVERS THE GRID (2026-10-26, spotted by the user): Flow's composer floats over the bottom of the grid; in
+  the tool's Chrome window (1052x810) it hides most of the third row. hoverTile moved the pointer to a tile's centre,
+  which for those tiles landed on the composer, so the tile's toolbar never appeared and "Reuse prompt" timed out.
+  Every agent batch that day failed its matching on such a tile and fell back to one by one. hoverTile now checks with
+  elementFromPoint whether the tile's upper middle is covered, scrolls it to the middle of the grid if so, and aims at
+  the upper third. Checked read-only on the live grid: tiles 9-12 reported covered, the rest ok.
+- CAPTIONS OVER TITLE CARDS (2026-10-26): in a flow_cut with silent score cards between two narrated clips, "LET'S
+  SCORE IT" hung over the cards and the brand name showed 2 s early over the wrong card. Cause: whisper misheard the
+  brand name, the approved text spells it right, and alignText spread every unmatched word evenly over the WHOLE gap between its
+  matched neighbours, which spanned the silent cards. Now a corrected word takes the time of the misheard word(s) between
+  the same neighbours, and a word with nothing heard in its place gets a 0.4 s slot after the previous word.
+- WRONG CLIP DOWNLOADED (2026-10-26): a clip job for one ad came back with another ad's last clip, made an hour
+  earlier, and renamed that older tile in Flow to the new job's <project>-scene-NN. Cause: the virtual grid had not mounted that old tile
+  at the "before" snapshot, so it looked new once it scrolled in. freshMedia now only considers tiles above the first
+  already-known tile (new tiles always appear at the top). Replayed read-only on the live grid.
+- PROMINENT PEOPLE (2026-10-26): every clip of a lifelike Pixar-style old farmer ("Walt": weathered face, white beard,
+  straw hat) failed after his first clip went through, with Flow's error tile reading "This prompt might violate our
+  policies about generating prominent people... You will be refunded for this generation. It may take several minutes
+  for your refund to appear." The user spotted it. A failed tile IS charged first and refunded minutes later (the
+  balance showed no loss once the refunds landed). Redrawing him as an obviously exaggerated cartoon (bulbous red nose,
+  walrus moustache, bean-pole body, smooth skin) via flow_character_edit is the fix; the other cast (Bella, Mia, Dan)
+  passed every clip. waitForNewMedia now reads `.error-message-text` and, on a policy refusal (POLICY), stops without
+  pressing Retry and quotes Flow's words, because the same first frame fails the same way on every retry.
+- FLOW_CUT + CAPCUT EXPORT (2026-10-26, the user wanted a finished MP4 and a CapCut project compared on one 52 s ad).
+  `src/cutlist.ts` = the cut list (shots: clip from/to, image, color card, title/note/button, zoom+focus, enter
+  cut|flash|zoom|fade): renderCut draws cards with Chrome (drawPicture), punch-ins by scale+crop, zoom entrances by
+  zoompan on a 2x picture, flash = fade from white, whooshes from filtered noise, loudnorm -14. cutWords transcribes
+  SHOT BY SHOT: one whisper pass over the whole ad put four words on one time and blurred the brand name. whisper's
+  times swing with where the audio starts (a window 17 ms later moved a word 0.6 s) and only ever err EARLY (a short
+  window squeezes words to its start, a whole clip pins its first word to 0), so each word takes the later of the shot
+  time and the whole-clip time, and words before the shot's sound onset (first 50 ms within 20 dB of its loudest) are
+  spread from the onset. alignText now ignores apostrophes ("links" vs "Link's" lost its timing). captions.moves puts
+  captions elsewhere for a stretch (they sat on a product held at chest height). `src/capcut.ts` writes the same cut
+  as a CapCut project, every piece cloned from `capcut/template.json`, built by `scripts/capcut-template.mjs` from a
+  blank project + a sample made in CapCut 9.6 via computer use (zoomed clip, picture, Flash Zoom / White Flash / Pull in
+  / Black Fade, a Montserrat-Black caption with Pop In, library music "Funny Entertainer", an anime whoosh). Learned:
+  the timeline lives in the project folder AND Timelines/<id>/ (write both); CapCut lists a new folder on its home
+  screen without editing root_meta_info.json; position is half-canvas units, +y up; captions are text "content" with
+  style ranges (the spoken word gets its own colour range). THREE ways it broke, each fixed: (1) CapCut CRASHED
+  (VECreator.dll) loading a project whose segments overlapped (two texts on one track; us() rounding per shot gave
+  1 us overlaps) - times are now cumulative whole microseconds and every card text has its own track; (2) captions
+  were INVISIBLE because every track kept the template's render indices - track_render_index = the track's place,
+  text tracks take render_index 14000, 14001...; (3) caption colours/alphas are written as decimals (1.0, [0.0,...])
+  like CapCut writes them. A one-track, six-caption test project isolated (2). Verified in CapCut: 18 shots, 123
+  caption states, zooms aimed at faces, transitions, card, end card, music, whooshes. NOT verified: a PC whose CapCut
+  never downloaded those library items (the writer notes it). Tool: flow_cut (output words|video|capcut|both),
+  verified through LocalCore.cut on a 3-shot cut. scripts/checkdraft-style check: no overlaps, every ref resolves.
+- LOW DISK = LOW MEMORY on this PC (2026-10-26): C: had 0.2-0.3 GB free, so Windows could not grow the page file; with
+  CapCut open (2.3 GB) x264 died with "malloc of size 7281920 failed". renderCut now keeps the full ffmpeg log next to
+  the output and quotes the real error line. Scripts that call drawPicture/burnCaptions and then process.exit() leave
+  a playwright_chromiumdev_profile-* (9 MB) in %TEMP% each run.

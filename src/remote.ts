@@ -39,6 +39,7 @@ export class RemoteCore implements Core {
   caption_preview = (a: unknown) => call("caption_preview", a);
   captions = (a: unknown) => call("captions", a);
   caption_setup = () => call("caption_setup", {});
+  cut = (a: unknown) => call("cut", a);
 
   // Long waits are split up so no single HTTP request outlives fetch's header timeout.
   async wait(a: { job_ids?: string[]; timeout_seconds: number }): Promise<unknown> {

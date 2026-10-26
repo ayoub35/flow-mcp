@@ -85,6 +85,12 @@ export interface CaptionOptions {
   lead?: number;
   text?: string;
   language?: string;
+  // Words already timed by the caller, so the video is not listened to again. A cut is transcribed shot by shot
+  // (cutWords): one pass over a whole 50 s ad bunched four words onto one time and blurred a brand name away.
+  words?: Word[];
+  // Somewhere else for a stretch of time (seconds, position 0-100 down the frame): an ad's captions sat on the
+  // product through the whole reveal until they were moved up for those shots.
+  moves?: { from: number; to: number; position: number }[];
 }
 
 // The languages the panel offers, by their own names. whisper.cpp knows about 100; any other code works through the MCP.
@@ -385,8 +391,10 @@ export function alignText(timed: Word[], text: string, lang = "en"): Word[] {
     (UNSPACED.has(lang) ? segmentWords(line, lang).map((w) => w.text) : line.split(/\s+/).filter(Boolean)).forEach((t, i) => toks.push({ text: t, br: li > 0 && i === 0 })),
   );
   if (!toks.length) return [];
-  const a = timed.map((w) => norm(w.text));
-  const b = toks.map((t) => norm(t.text));
+  // Apostrophes do not decide a match: the speech model wrote "links" where the line says "Link's", and the word lost
+  // its timing.
+  const a = timed.map((w) => norm(w.text).replace(/['’]/g, ""));
+  const b = toks.map((t) => norm(t.text).replace(/['’]/g, ""));
   const n = a.length;
   const m = b.length;
   const match = new Array<number>(m).fill(-1);
@@ -419,8 +427,16 @@ export function alignText(timed: Word[], text: string, lang = "en"): Word[] {
     }
     let e = k;
     while (e < m && Number.isNaN(out[e].start)) e++;
-    const from = k > 0 ? out[k - 1].end : (timed[0]?.start ?? 0);
-    const to = e < m ? out[e].start : Math.max(from + 0.35 * (e - k), timed.at(-1)?.end ?? 0);
+    let from = k > 0 ? out[k - 1].end : (timed[0]?.start ?? 0);
+    let to = e < m ? out[e].start : Math.max(from + 0.35 * (e - k), timed.at(-1)?.end ?? 0);
+    // A corrected word replaces the misheard one between the same neighbours (a brand name heard wrong), so it takes
+    // that word's time. Spreading it over the whole gap instead put it seconds early, over a silent title card
+    // (2026-10-26). A word with nothing heard in its place gets a short slot right after the previous word.
+    const heardBetween = timed.slice(k > 0 ? match[k - 1] + 1 : 0, e < m ? match[e] : n);
+    if (heardBetween.length) {
+      from = heardBetween[0].start;
+      to = heardBetween[heardBetween.length - 1].end;
+    } else to = Math.min(to, from + 0.4 * (e - k));
     const step = Math.max(0.05, (to - from) / (e - k));
     for (let q = k; q < e; q++) {
       out[q].start = from + step * (q - k);
@@ -573,7 +589,11 @@ ${UNSPACED.has(lang) ? ".w{margin-left:.03em;margin-right:.03em}" + (style === "
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const NAMES = new Set(${JSON.stringify(o.letters === "lowercase" ? (o.names ?? []) : [])});
 const isName = (w) => NAMES.has(w.toLowerCase().replace(/[^\\p{L}\\p{N}']+/gu, ""));
-window.paint = (s) => {
+window.paint = (s, top) => {
+  const cap = document.querySelector(".cap");
+  cap.style.top = top == null ? "" : top + "%";
+  cap.style.bottom = top == null ? "" : "auto";
+  cap.style.transform = top == null ? "" : "translate(-50%,-50%)";
   const el = document.getElementById("inner");
   el.style.transform = s.scale === 1 ? "" : "scale(" + s.scale + ")";
   el.innerHTML = s.words.map((w, i) => '<span class="w' + (i === s.active ? " on" : "") + (isName(w) ? " name" : "") + (${style === "reveal"} && i > s.active ? " later" : "") + '" data-t="' + esc(w) + '">' + esc(w) + "</span>").join(${JSON.stringify(joiner(lang))});
@@ -619,11 +639,29 @@ async function withPage<T>(width: number, height: number, html: string, use: (pa
   }
 }
 
+// Draws a page into a picture the size of the frame: title cards and end cards for a cut (cutlist.ts).
+export async function drawPicture(width: number, height: number, html: string, file: string): Promise<string> {
+  await withPage(width, height, html, (p) => p.screenshot({ path: file }));
+  return file;
+}
+
+// What shows on screen together, page by page, for editors that set their own lettering (the CapCut export).
+export function captionPages(words: Word[], o: CaptionOptions, width: number, height: number): Word[][] {
+  const lang = o.language && o.language !== "auto" ? o.language : "en";
+  const timed = o.text?.trim() ? alignText(words, o.text.trim(), lang) : words;
+  return layout(timed, o.style, width, height, o.size, lettersOf(o), o.lead ?? LEAD, lang).pages;
+}
+
 /* ---------- putting it together ---------- */
 
 const pickColor = (o: CaptionOptions) => (o.color && /^#[0-9a-f]{6}$/i.test(o.color) ? o.color : CAPTION_STYLES[o.style].color);
 
 async function timedWords(video: string, o: CaptionOptions): Promise<{ transcript: Transcript; words: Word[] }> {
+  if (o.words?.length) {
+    const language = o.language && o.language !== "auto" ? o.language : "en";
+    const given: Transcript = { words: o.words, text: o.words.map((w) => w.text).join(joiner(language)), language, model: "given" };
+    return { transcript: given, words: o.text?.trim() ? alignText(o.words, o.text.trim(), language) : o.words };
+  }
   const transcript = await transcribe(video, o.language ?? "auto");
   const edited = o.text?.trim();
   const same = edited !== undefined && norm(edited.replace(/\s+/g, "")) === norm(transcript.text.replace(/\s+/g, "")) && !edited.includes("\n");
@@ -686,13 +724,15 @@ export async function burnCaptions(video: string, o: CaptionOptions, output: str
   try {
     // Draw every distinct caption once, as a transparent picture the size of the video.
     const files = new Map<string, string>();
+    const top = (s: State) => o.moves?.find((m) => s.from >= m.from && s.from < m.to)?.position;
+    const key = (s: State) => JSON.stringify([s.words, s.active, s.scale, top(s)]);
     await withPage(info.width, info.height, pageHtml(o.style, { ...info, position: o.position, size: o.size, color: pickColor(o), letters: lettersOf(o), lang, names: namesIn(words, o.names) }), async (p) => {
       await p.screenshot({ path: join(work, "blank.png"), omitBackground: true });
       for (const s of states) {
-        const id = JSON.stringify([s.words, s.active, s.scale]);
+        const id = key(s);
         if (files.has(id)) continue;
         const name = `c${String(files.size + 1).padStart(5, "0")}.png`;
-        await p.evaluate((st) => (window as unknown as { paint: (s: unknown) => void }).paint(st), s);
+        await p.evaluate(([st, at]) => (window as unknown as { paint: (s: unknown, top?: number) => void }).paint(st, at), [s, top(s)] as const);
         await p.screenshot({ path: join(work, name), omitBackground: true });
         files.set(id, name);
       }
@@ -704,7 +744,7 @@ export async function burnCaptions(video: string, o: CaptionOptions, output: str
     const add = (file: string, dur: number) => lines.push(`file '${file}'`, `duration ${dur.toFixed(3)}`);
     for (const s of states) {
       if (s.from - t > 0.0005) add("blank.png", s.from - t);
-      add(files.get(JSON.stringify([s.words, s.active, s.scale]))!, s.to - s.from);
+      add(files.get(key(s))!, s.to - s.from);
       t = s.to;
     }
     add("blank.png", Math.max(0.05, info.duration - t + 1));

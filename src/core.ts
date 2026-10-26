@@ -1,13 +1,16 @@
-import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { assemble, localVoices, speakLocally, voiceTrack } from "./assemble.js";
 import { GEMINI_VOICES, geminiKey, saveGeminiKey, speakWithGemini } from "./gemini.js";
 import { extractLastFrame } from "./chain.js";
-import { burnCaptions, captionedName, captionSetup, previewCaptions, transcribe } from "./captions.js";
+import { burnCaptions, captionedName, captionPages, captionSetup, previewCaptions, transcribe } from "./captions.js";
+import { captionStates, writeCapCut } from "./capcut.js";
+import { cutWords, placeShots, renderCut } from "./cutlist.js";
 import { characterLook, createCharacter, downloadAsset, trashAsset, editCharacter, getFlowState, listAssets, listCharacters, rememberCharacter, runAgentBatch, runContinue, runEdit, runGeneration } from "./flow.js";
 import { JobQueue, type Job } from "./queue.js";
+import { reloadFlowPage } from "./chrome.js";
 import { BIN, COMPUTER, IS_MAC, IS_WIN, moveToBin } from "./platform.js";
 import { TECHNIQUES, techniqueById } from "./techniques.js";
 
@@ -99,6 +102,21 @@ const captionFields = {
     ),
 };
 
+const shotSchema = z.object({
+  clip: z.string().optional().describe("Absolute path of a clip; the shot is the stretch from..to of it."),
+  from: z.number().min(0).optional().describe("Seconds into the clip where the shot starts (default 0)."),
+  to: z.number().min(0).optional().describe("Seconds into the clip where it ends (default the clip's end)."),
+  image: z.string().optional().describe("A still picture instead of a clip (an end card, a product shot)."),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().describe("A plain card in this colour instead of a clip or picture."),
+  seconds: z.number().min(0.2).max(30).optional().describe("How long a picture or card stays up (default 2)."),
+  title: z.string().max(200).optional().describe("Big words on a picture or card (e.g. 'ONE MONTH LATER...')."),
+  note: z.string().max(200).optional().describe("A smaller line under the title."),
+  button: z.string().max(80).optional().describe("A call to action near the bottom of a picture or card."),
+  zoom: z.number().min(1).max(3).optional().describe("Punch in: 1.2 is 20 % closer. Hides a jump cut and lands a punchline."),
+  focus: z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]).optional().describe("Where the zoom aims, [across, down] from 0 to 1, e.g. a face at [0.7, 0.4]. Default the middle."),
+  enter: z.enum(["cut", "flash", "zoom", "fade"]).optional().describe("How the shot comes in: cut between lines; flash into or out of a flashback; zoom for a reveal; fade around a title card."),
+});
+
 export const shapes = {
   status: { detailed: z.boolean().default(true).describe("false skips the plan/credits readout, which briefly opens Flow's account panel.") },
   generate: {
@@ -151,6 +169,36 @@ export const shapes = {
     video: z.string().min(1).describe("Absolute path of a video or audio file on this computer."),
     language: z.string().default("auto").describe("Spoken language code (en, es, tr, ja...) or auto. Pass it whenever you know it."),
     words: z.boolean().default(true).describe("Include every word with its start and end time in seconds."),
+  },
+  cut: {
+    project: z.string().min(1).describe("Films folder to save into; the CapCut project is named after it too."),
+    name: z.string().default("cut").describe("Name of the video file / CapCut project."),
+    shots: z.array(shotSchema).min(1).max(200).describe("The film in play order. Trim each shot to its spoken part; split a clip into two shots to cut a pause out, and zoom the second to hide the jump."),
+    output: z
+      .enum(["words", "video", "capcut", "both"])
+      .default("video")
+      .describe(
+        "words: transcribe the cut shot by shot and return the words, to show the user before anything is made (their rule for captions). video: a finished MP4. capcut: a CapCut project an editor opens and finishes. both: the two from the same cut.",
+      ),
+    captions: z
+      .object({
+        text: z.string().max(50_000).optional().describe("The words the user approved, a line break per caption block. Timings come from the shots."),
+        style: captionFields.style,
+        position: captionFields.position,
+        size: captionFields.size,
+        color: captionFields.color,
+        letters: captionFields.letters,
+        names: captionFields.names,
+        language: z.string().default("en").describe("Spoken language code."),
+        moves: z
+          .array(z.object({ from: z.number().min(0), to: z.number().min(0), position: z.number().min(0).max(100) }))
+          .max(50)
+          .optional()
+          .describe("Seconds of the cut where captions sit elsewhere (position 0-100 down the frame), e.g. above a product held at chest height."),
+      })
+      .optional(),
+    whoosh: z.boolean().default(true).describe("A whoosh under every flash and zoom entrance."),
+    music_volume: z.number().min(0).max(1).default(0.1).describe("CapCut only: volume of the library music saved in capcut/template.json (0.1 = -20 dB); 0 leaves it out."),
   },
   caption_preview: captionFields,
   captions: {
@@ -315,6 +363,7 @@ export interface Core {
   caption_preview(a: Args<"caption_preview">): Promise<unknown>;
   captions(a: Args<"captions">): Promise<unknown>;
   caption_setup(): Promise<unknown>;
+  cut(a: Args<"cut">): Promise<unknown>;
 }
 
 // Flow's own voices: still offered when giving a character a voice, but narration no longer goes through Flow.
@@ -355,7 +404,7 @@ export class LocalCore implements Core {
     if (job.params.agent_scenes) return runAgentBatch(job);
     if (job.params.edit_asset) return runEdit(job);
     return runGeneration(job);
-  });
+  }, reloadFlowPage);
 
   async status({ detailed }: Args<"status">) {
     const flow = await getFlowState(detailed && !this.queue.busy);
@@ -519,6 +568,44 @@ export class LocalCore implements Core {
 
   async caption_setup() {
     return captionSetup();
+  }
+
+  // One cut list, two ways out: a finished video (rendered here) or a CapCut project an editor finishes.
+  async cut({ project, name, shots, output, captions, whoosh, music_volume }: Args<"cut">) {
+    const dir = projectDir(project);
+    mkdirSync(dir, { recursive: true });
+    const placed = await placeShots(shots, 24);
+    const last = placed[placed.length - 1];
+    const words = captions || output === "words" ? await cutWords(placed, captions?.language ?? "en") : [];
+    if (output === "words") {
+      return {
+        duration: Number((last.start + last.length).toFixed(3)),
+        words: words.map((w) => ({ text: w.text, start: Number(w.start.toFixed(2)), end: Number(w.end.toFixed(2)) })),
+        text: words.map((w) => w.text).join(" "),
+        next: "Show these words to the user with mishearings fixed, get their OK, then call again with captions.text and output video, capcut or both.",
+      };
+    }
+    const stem = name.replace(/[^\w.-]+/g, "_");
+    const result: Record<string, unknown> = { shots: placed.length, duration: Number((last.start + last.length).toFixed(3)) };
+    if (output === "video" || output === "both") {
+      const film = join(dir, `${stem}.mp4`);
+      const raw = captions ? join(dir, `${stem}-nocaptions.mp4`) : film;
+      await renderCut(shots, raw, { whoosh });
+      if (captions) {
+        const burned = await burnCaptions(raw, { ...captions, words }, film);
+        rmSync(raw, { force: true });
+        result.srt = burned.srt;
+        result.captions = burned.captions;
+      }
+      result.video = film;
+    }
+    if (output === "capcut" || output === "both") {
+      const position = typeof captions?.position === "number" ? captions.position : captions?.position === "middle" ? 50 : captions?.position === "top" ? 15 : 76;
+      const pages = captions ? captionPages(words, captions, 1080, 1920) : [];
+      const states = captionStates(pages, { position, moves: captions?.moves, capitals: (captions?.letters ?? (captions?.style === "bold" ? "capitals" : "as_said")) === "capitals" });
+      result.capcut = await writeCapCut({ name: `${project} ${name}`, shots: placed, captions: states, highlight: captions?.color, music_volume, whoosh });
+    }
+    return result;
   }
 
   // Everything already downloaded, newest project first, so the panel can show past work after a restart.

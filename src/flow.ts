@@ -177,8 +177,10 @@ async function newErrorMessage(page: Page, known: Iterable<string>): Promise<str
 }
 
 export const FLAGGED = /unusual activity/i;
+// Flow's content-policy refusals, e.g. "This prompt might violate our policies about generating prominent people."
+export const POLICY = /violate our policies|policy/i;
 const FLAGGED_MESSAGE =
-  'Flow refused this image: "We noticed some unusual activity". That is Google\'s abuse check, not a fault in the prompt; ' +
+  'Flow refused this generation: "We noticed some unusual activity". That is Google\'s abuse check, not a fault in the prompt; ' +
   "nothing was charged. The rest of the queue was stopped. Leave Flow alone for a while (hours) before generating again.";
 
 // Flow's Retry replaces the failed tile with a fresh render of the same prompt and settings, free of charge.
@@ -255,11 +257,20 @@ type MediaKind = "image" | "video";
 //   still processing and only gets its final id a moment later, after the "before" snapshot, so it read as new;
 // - a tile of the wrong kind, such as the still that "Save frame" makes on the way to a continuation clip;
 // - a tile still rendering ("NN%").
+// - an OLD tile the virtual grid had not mounted when the "before" snapshot was taken (2026-10-26: a clip job came back
+//   with a clip from another ad, made an hour earlier, and renamed that tile in Flow). New tiles always appear at the
+//   top, so only tiles above the first already-known tile are candidates, the same rule newErrorTiles uses.
 export async function freshMedia(page: Page, before: string[], kind?: MediaKind): Promise<string[]> {
   const tiles = await page.evaluate(
-    (js) => {
+    ([js, known]: [string, string[]]) => {
       const idOf = eval(js) as (t: Element) => string | undefined;
-      return [...document.querySelectorAll("flow-grid-tile-container")].map((t) => ({
+      const seen = new Set(known);
+      const all = [...document.querySelectorAll("flow-grid-tile-container")];
+      const firstKnown = all.findIndex((t) => {
+        const id = idOf(t);
+        return !!id && seen.has(id);
+      });
+      return (firstKnown < 0 ? all : all.slice(0, firstKnown)).map((t) => ({
         id: idOf(t),
         kind: t.querySelector("flow-video-tile") ? "video" : t.querySelector("flow-image-tile") ? "image" : "other",
         label: t.getAttribute("aria-label") ?? "",
@@ -276,7 +287,7 @@ export async function freshMedia(page: Page, before: string[], kind?: MediaKind)
           (!!t.querySelector("flow-video-tile") && !t.querySelector('img[alt="Generated video thumbnail"], video')),
       }));
     },
-    TILE_ID_JS,
+    [TILE_ID_JS, before] as [string, string[]],
   );
   const ours = tiles.filter((t) => t.id && !before.includes(t.id) && !t.label.startsWith("fm-") && !t.busy && !t.error && (!kind || t.kind === kind));
   return [...new Set(ours.map((t) => t.id!))];
@@ -308,7 +319,18 @@ async function waitForNewMedia(page: Page, before: string[], count: number, time
     const errors = progress.length ? 0 : await newErrorTiles(page, before);
     if (!errors) continue;
     // Google's abuse check refuses the image outright. Retry would only knock again, so stop and say what Flow said.
-    if (FLAGGED.test(await newErrorMessage(page, before))) throw new Error(FLAGGED_MESSAGE);
+    const message = await newErrorMessage(page, before);
+    if (FLAGGED.test(message)) throw new Error(FLAGGED_MESSAGE);
+    // A policy refusal (2026-10-26: "might violate our policies about generating prominent people", on every clip of
+    // a lifelike cartoon farmer whose face apparently read as a real person) fails the same way on every retry, so
+    // retrying only spends a charge-and-refund round each time. Say Flow's own words and what to change instead.
+    if (POLICY.test(message)) {
+      throw new Error(
+        `Flow refused this prompt on policy grounds: "${message.trim()}" Retrying the same prompt or first frame fails ` +
+          "the same way. Flow refunds the charge within a few minutes. Change what it objects to (for prominent people: " +
+          "redraw the character so it looks less like a real person, more stylised) and generate new keyframes.",
+      );
+    }
     failures += errors;
     if (retriesLeft > 0) {
       retriesLeft--;
@@ -317,7 +339,10 @@ async function waitForNewMedia(page: Page, before: string[], count: number, time
       if (retried) continue;
     }
     if (fresh.length) return fresh;
-    throw new Error(`Flow failed this generation ${failures} time(s) ("Sorry, this image/video failed to generate"). Nothing was charged. Try again later or reword the prompt.`);
+    throw new Error(
+      `Flow failed this generation ${failures} time(s) ("${message.trim() || "Sorry, this image/video failed to generate"}"). ` +
+        "Flow does not keep the charge for a failed tile. Try again later or reword the prompt.",
+    );
   }
   throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)}s waiting for Flow to finish.`);
 }
@@ -501,17 +526,32 @@ async function typePrompt(page: Page, prompt: string): Promise<void> {
 
 export type DownloadQuality = "original" | "upscaled";
 
-export async function downloadMedia(page: Page, mediaId: string, targetStem: string, quality: DownloadQuality = "original"): Promise<string[]> {
+export async function downloadMedia(
+  page: Page,
+  mediaId: string,
+  targetStem: string,
+  quality: DownloadQuality = "original",
+  knownTitle?: string,
+): Promise<string[]> {
   // A tile that has just finished rendering is still settling and the grid re-renders around it, so give it a moment.
   await scrollToTop(page);
   await pause(page, 2500);
-  const tile = mediaTile(page, mediaId);
-  await tile.waitFor({ state: "visible", timeout: 30_000 }).catch(() => {
+  let tile = mediaTile(page, mediaId);
+  // A video at rest is tracked by its signed thumbnail URL, and Flow can re-sign that URL when the tile re-renders
+  // (after a rename, say): one clip of 18 on 2026-10-26 finished, was renamed, and its old URL never came back. The
+  // title we gave it does not change, so fall back to that instead of losing the clip.
+  const byId = await tile.waitFor({ state: "visible", timeout: knownTitle ? 12_000 : 30_000 }).then(() => true, () => false);
+  if (!byId && knownTitle) {
+    tile = page.locator(`flow-grid-tile-container[aria-label="${knownTitle.replace(/"/g, '\\"')}"]:has([src])`).first();
+    await tile.waitFor({ state: "visible", timeout: 18_000 }).catch(() => {});
+  }
+  if (!(await tile.isVisible().catch(() => false))) {
+    const looked = knownTitle ?? (mediaId.startsWith("title:") ? mediaId.slice(6) : undefined);
     throw new Error(
-      `The finished file is in Flow but could not be found again in the grid${mediaId.startsWith("title:") ? ` (looked for "${mediaId.slice(6)}")` : ""}. ` +
+      `The finished file is in Flow but could not be found again in the grid${looked ? ` (looked for "${looked}")` : ""}. ` +
         `Nothing is lost: flow_download fetches it by its title without spending credits again.`,
     );
-  });
+  }
   // Grab the title NOW, while the id still resolves, so the download can re-find this exact tile later even if the
   // virtualised grid unmounts and remounts it between steps.
   const title = (await tile.getAttribute("aria-label").catch(() => null)) ?? undefined;
@@ -595,9 +635,24 @@ async function waitForDownloadedFile(page: Page, before: Set<string>, timeoutMs:
 // Flow reveals a tile's controls on a genuine pointer move, so the mouse is driven to the tile itself.
 async function hoverTile(page: Page, tile: Locator, settleMs = 900): Promise<void> {
   await tile.scrollIntoViewIfNeeded();
+  // Flow's prompt box floats over the bottom of the grid, and in a small window it covers a whole row of tiles. The
+  // pointer then lands on the prompt box, the tile never shows its toolbar, and "Reuse prompt" times out - which sent
+  // every agent batch on 2026-10-26 to the slow one-by-one route (the user spotted the "tab covering the generations").
+  // A tile whose upper middle is covered by something else is scrolled to the middle of the grid first.
+  const covered = await tile
+    .evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height * 0.35);
+      return !hit || !el.contains(hit);
+    })
+    .catch(() => false);
+  if (covered) {
+    await tile.evaluate((el) => el.scrollIntoView({ block: "center" })).catch(() => {});
+    await pause(page, 400);
+  }
   const box = await tile.boundingBox();
   if (box) {
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.35);
     await pause(page, settleMs);
   } else {
     await tile.hover();
@@ -871,7 +926,7 @@ export async function runGeneration(job: Job): Promise<string[]> {
       job.note = [job.note, `kept in Flow only (flow_download ${newTitle} to fetch it)`].filter(Boolean).join(" · ");
       continue;
     }
-    files.push(...(await downloadMedia(page, handle, stem, s.download_quality)));
+    files.push(...(await downloadMedia(page, handle, stem, s.download_quality, renamed ? newTitle : undefined)));
     await pause(page, 1500);
   }
   return files;

@@ -93,6 +93,15 @@ export async function getFlowPage(): Promise<Page> {
   return page;
 }
 
+// A plain reload of the Flow tab (in English), as a person would press F5. Used once after an "unusual activity"
+// refusal, at the user's request; see JobQueue.
+export async function reloadFlowPage(): Promise<void> {
+  const page = await getFlowPage();
+  await page.goto(inEnglish(page.url()), { waitUntil: "load", timeout: 60_000 });
+  await page.waitForTimeout(4000);
+  await ensureEnglish(page);
+}
+
 // Reloads Flow in English when it is showing in another language (a page the user opened by hand, or Flow redirecting
 // to an address without hl). Sign-in pages are left alone.
 export async function ensureEnglish(page: Page): Promise<void> {

@@ -296,6 +296,18 @@ server.registerTool(
 );
 
 server.registerTool(
+  "flow_cut",
+  {
+    title: "Edit an ad from a shot list (finished video or CapCut project)",
+    description:
+      "Cut a film from a shot list: each shot a trimmed stretch of a clip, a picture or a title card, with punch-in zooms aimed at a face, flash / zoom / fade entrances, whooshes and word-by-word captions. output video renders a finished MP4 here; output capcut writes a CapCut project (CapCut's own transitions, caption text, library music and whoosh) that shows up on CapCut's home screen for an editor to finish; both does the two from the same cut. Captions: call with output words first, show the user the words, get their OK, then make it with captions.text. Free, local.",
+    inputSchema: shapes.cut,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  (args) => reply(patient("flow_cut", core.cut(args))),
+);
+
+server.registerTool(
   "flow_transcribe",
   {
     title: "Hear the words in a video or audio file",
