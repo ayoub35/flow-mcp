@@ -6,7 +6,7 @@ export interface SceneParams {
   prompt: string;
   type: "video" | "image";
   max_credits: number;
-  duration?: 4 | 6 | 8 | 10;
+  duration?: number; // Omni 1.1: 4/6/8/10 s; Omni 1.2: 3-15 s (Length slider)
   resolution?: "360p" | "720p";
   model?: string;
   aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4";
@@ -76,9 +76,10 @@ export class JobQueue {
   private lastFinished = 0;
   pausedReason: string | null = null;
 
-  // onFlagged reloads the Flow page. The user's call (2026-10-26, "add a step when it says unusual activity to refresh
-  // the website from now on"): twice that day a refused clip went through right after a manual reload of a tab that
-  // had been open for hours. It is used ONCE per refused job; a refusal right after a reload stops the queue as before.
+  // onFlagged resets the Flow session (Flow cookies, storage and cache; the Google sign-in is kept) and reopens the
+  // project. It started as a plain reload (the user's call, 2026-10-26); the soft reset replaced it after it beat
+  // refusals a reload had not (2026-10-30). It is used ONCE per refused job; a refusal right after it stops the queue
+  // as before. If it throws (Flow came back signed out), the queue stops and the job keeps that message.
   constructor(
     private runner: JobRunner,
     private onFlagged?: () => Promise<void>,
@@ -131,6 +132,14 @@ export class JobQueue {
     return job;
   }
 
+  private cancelQueued(reason: string): void {
+    for (const other of this.list().filter((j) => j.status === "queued")) {
+      other.status = "cancelled";
+      other.error = reason;
+      other.finishedAt = new Date().toISOString();
+    }
+  }
+
   private async work(): Promise<void> {
     if (this.working) return;
     this.working = true;
@@ -167,22 +176,27 @@ export class JobQueue {
           if (/unusual activity|nothing was charged|does not keep the charge|refunds the charge/i.test(job.error)) job.credits = 0;
           if (/unusual activity/i.test(job.error) && this.onFlagged && !job.reloaded) {
             job.reloaded = true;
-            job.note = [job.note, "Flow said unusual activity: reloaded the page and tried this once more"].filter(Boolean).join(" · ");
-            this.pausedReason = "Flow flagged unusual activity: reloading the page, then trying this job once more";
-            await this.onFlagged().catch(() => {});
-            // A person would not click Generate again the second the page is back.
-            await new Promise((r) => setTimeout(r, RELOAD_WAIT_MS * (1 + Math.random() / 2)));
-            this.pausedReason = null;
-            job.status = "queued";
-            job.error = undefined;
-            job.attempts = Math.max(0, job.attempts - 1);
-          } else if (/unusual activity/i.test(job.error)) {
-            if (job.reloaded) job.error = `${job.error} (refused again right after a page reload, so the queue stopped)`;
-            for (const other of this.list().filter((j) => j.status === "queued")) {
-              other.status = "cancelled";
-              other.error = "Cancelled: Flow flagged unusual activity on an earlier job in the queue.";
-              other.finishedAt = new Date().toISOString();
+            this.pausedReason = "Flow flagged unusual activity: resetting the Flow session, then trying this job once more";
+            const resetError = await this.onFlagged().then(
+              () => null,
+              (e: unknown) => (e instanceof Error ? e.message : String(e)),
+            );
+            if (resetError) {
+              this.pausedReason = null;
+              job.error = `${job.error} · ${resetError}`;
+              this.cancelQueued("Cancelled: Flow needs a sign-in after the session reset.");
+            } else {
+              job.note = [job.note, "Flow said unusual activity: reset the Flow session and tried this once more"].filter(Boolean).join(" · ");
+              // A person would not click Generate again the second the page is back.
+              await new Promise((r) => setTimeout(r, RELOAD_WAIT_MS * (1 + Math.random() / 2)));
+              this.pausedReason = null;
+              job.status = "queued";
+              job.error = undefined;
+              job.attempts = Math.max(0, job.attempts - 1);
             }
+          } else if (/unusual activity/i.test(job.error)) {
+            if (job.reloaded) job.error = `${job.error} (refused again right after a session reset, so the queue stopped)`;
+            this.cancelQueued("Cancelled: Flow flagged unusual activity on an earlier job in the queue.");
           }
         }
         job.finishedAt = new Date().toISOString();

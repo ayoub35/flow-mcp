@@ -183,6 +183,30 @@ agree on what is running. That API listens on 127.0.0.1 only and needs a per-run
 
 ---
 
+## Ad Studio
+
+A second panel for making ads, like StefanBrain but on your own Google subscription: one brief in, finished image and
+video ads out. Double-click `Ad Studio.cmd` (Windows) or run `npm run ads`; it opens http://127.0.0.1:8790.
+
+- **Products**: paste a product link and press *Fill from link*, or type the facts yourself. Ads only claim what is in
+  the facts. Add the real product photo so Flow draws the real packaging, and the customers' own words for sharper hooks.
+- **Images**: describe the ads, pick a product, size (4:5, 1:1, 9:16), how many and the formats. Gemini writes every
+  angle and the Meta copy, Flow draws them (free). Photo ads get their captions set in code, so every word is exact and
+  can be re-worded later for free.
+- **Videos**: describe the video, pick length, style and format. Gemini writes the script and shot list; you read it,
+  edit lines, and only *Produce video* spends credits (the estimate is shown first). The Studio then casts the
+  characters, draws the keyframes, records the voices, animates the shots, makes the music, edits, mixes and captions.
+- **Song ads** (format *Song*): the ad copy is the song. The lyrics come in sections of two lines; Flow Music sings them
+  word for word, Gemini draws the cast with the real product and one picture per section, and Flow Music films each
+  section from its picture with the cast singing in sync. The Studio cuts it on the song, adds karaoke captions and the
+  offer. Settings → *Song video*: *Cast sings on camera* (default) or *Cinematic story* (the whole song in one take,
+  nobody lip-syncs). Song ads spend Flow Music credits only (about 12.5 a second, ~375 for 30 s), never Flow credits.
+
+Gemini runs in its own window of the Flow Chrome (temporary chats, nothing saved to your Gemini history), so there is no
+API key. Everything lands in `Downloads/Flow/Ad Studio`. If Chrome or the Flow tab is closed, the Studio opens them,
+and when no Flow project is open it uses its own project called "Ad Studio". It shares Flow's one paced queue with
+Claude, so it never makes more than Flow allows; it just makes it a button press.
+
 ## Tools
 
 | Tool | Purpose |
@@ -206,6 +230,7 @@ agree on what is running. That API listens on 127.0.0.1 only and needs a per-run
 | `flow_voices` | Narrator voices available, and whether a Google key is set up |
 | `flow_captions` | Burn spoken-word captions into any video, landscape or vertical, in one of five styles, at any height and size, in normal, capital or lowercase letters, in about 100 languages; returns the transcript so a misheard word can be fixed and the call repeated (local whisper.cpp, Chrome and FFmpeg, no credits) |
 | `flow_transcribe` | Hear the words in any video or audio on your computer, with each word's start and end time (local whisper.cpp, free) |
+| `flow_music` | Make a song or an ad's background music with Google Flow Music (flowmusic.app, Lyria 3.5) in the Flow Chrome window and download it as WAV, MP3 or M4A. Describe it in plain words ("instrumental, no vocals, soft piano building to hopeful, about 3 minutes"). You sign in to Flow Music yourself once; it uses Flow Music's own credits |
 | `flow_cut` | Edit an ad from a shot list: trims, punch-in zooms aimed at a face, flash / zoom / fade entrances, whooshes and word-by-word captions. Renders a finished MP4, or writes a CapCut project (CapCut's own transitions, caption text and library music) that appears on CapCut's home screen for an editor to finish, or both from the same cut (local, no credits). Windows CapCut 9.6; see `capcut/` |
 | `flow_assemble` | Join clips into one MP4 (a project's clips, or any you list, in order) with optional music and voiceover, and separate volume for the clips' own sound. A voiceover can also be built line by line (`voice_lines`), each line cut from a take and placed at its own moment, for narration timed to on-screen titles (local FFmpeg, no credits) |
 

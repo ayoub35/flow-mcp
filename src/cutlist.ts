@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpus, tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { promisify } from "node:util";
 
@@ -16,6 +16,9 @@ const FFMPEG = process.env.FLOW_MCP_FFMPEG ?? "ffmpeg";
 const FFPROBE = process.env.FLOW_MCP_FFPROBE ?? "ffprobe";
 const BIG = { maxBuffer: 64 * 1024 * 1024 };
 type RunError = NodeJS.ErrnoException & { stderr?: string };
+// x264 sizes its frame buffers by thread count: one per core failed with "malloc of size 4612516 failed" on a PC whose
+// full C: drive kept the page file from growing (2026-11-04). The caption burner uses the same cap.
+const THREADS = String(Math.max(2, Math.min(8, cpus().length - 1)));
 
 // How a shot comes in. A straight cut is right between lines of dialogue; the others mark a change of scene.
 export type Entrance = "cut" | "flash" | "zoom" | "fade";
@@ -143,6 +146,8 @@ export interface CutOptions {
   fps?: number;
   // A soft whoosh under every flash and zoom entrance, made here from filtered noise (no sound files needed).
   whoosh?: boolean;
+  // A song as the sound of the whole cut, from `from` seconds into it; the clips' own sound only at clip_volume.
+  soundtrack?: { file: string; from?: number; clip_volume?: number };
 }
 
 // Renders the cut list into one finished video: each shot trimmed, framed and brought in as asked, cards drawn by
@@ -174,6 +179,21 @@ export async function renderCut(shots: Shot[], output: string, o: CutOptions = {
       }
     }
     filters.push(`${placed.map((_, i) => `[v${i}][a${i}]`).join("")}concat=n=${placed.length}:v=1:a=1[v][dialog]`);
+    // A song cut (song and music-video ads): the song is the sound and the shots play on its clock, so it is laid
+    // from its own `from` for exactly the cut's length, fading out on the last 0.6 s.
+    let base = "[dialog]";
+    const st = o.soundtrack;
+    if (st) {
+      const end = placed[placed.length - 1];
+      const total = end.start + end.length;
+      args.push("-i", st.file);
+      filters.push(
+        `[${placed.length}:a]atrim=start=${(st.from ?? 0).toFixed(3)},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,apad,atrim=duration=${total.toFixed(3)},afade=t=out:st=${Math.max(0, total - 0.6).toFixed(3)}:d=0.6[song]`,
+      );
+      // An unused [dialog] stops the render ("unconnected output"), so silent clips are sunk rather than dropped.
+      filters.push(st.clip_volume ? `[dialog]volume=${st.clip_volume}[dlg];[song][dlg]amix=inputs=2:duration=first:normalize=0[st]` : "[dialog]anullsink;[song]anull[st]");
+      base = "[st]";
+    }
 
     const hits = o.whoosh === false ? [] : placed.filter((s, i) => i > 0 && (s.enter === "flash" || s.enter === "zoom")).map((s) => Math.max(0, s.start - 0.22));
     hits.forEach((t, k) => {
@@ -183,12 +203,12 @@ export async function renderCut(shots: Shot[], output: string, o: CutOptions = {
       );
     });
     // amix with a single input stops the whole render ("Invalid argument"), so a cut with no whoosh skips it.
-    const mixed = hits.length ? `[dialog]${hits.map((_, k) => `[w${k}]`).join("")}amix=inputs=${hits.length + 1}:duration=first:dropout_transition=0:normalize=0,` : "[dialog]";
+    const mixed = hits.length ? `${base}${hits.map((_, k) => `[w${k}]`).join("")}amix=inputs=${hits.length + 1}:duration=first:dropout_transition=0:normalize=0,` : base;
     filters.push(`${mixed}loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[a]`);
     args.push(
       "-filter_complex", filters.join(";"),
       "-map", "[v]", "-map", "[a]",
-      "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-r", String(fps),
+      "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-threads", THREADS, "-pix_fmt", "yuv420p", "-r", String(fps),
       "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
       output,
     );
@@ -225,6 +245,15 @@ async function soundOnset(wav: string, work: string): Promise<number> {
 
 // The cut's words, timed on the cut's own clock. Each shot is transcribed on its own: one pass over a whole 50 s ad
 // put "And they taste like" all at 15.36 s and blurred the brand name into the next word.
+// The sung words of a song cut, on the cut's clock: the song is heard once (transcripts are cached) and every word
+// from `from` to the cut's end is shifted to where it plays.
+export async function songWords(file: string, from: number, duration: number, language = "en"): Promise<Word[]> {
+  const heard = await transcribe(file, language);
+  return heard.words
+    .filter((w) => w.start >= from - 0.05 && w.start < from + duration)
+    .map((w) => ({ ...w, start: Math.max(0, w.start - from), end: Math.max(0, w.end - from) }));
+}
+
 export async function cutWords(placed: PlacedShot[], language = "en"): Promise<Word[]> {
   const work = mkdtempSync(join(tmpdir(), "flow-cutwords-"));
   try {

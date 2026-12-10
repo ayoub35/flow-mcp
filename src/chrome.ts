@@ -102,6 +102,48 @@ export async function reloadFlowPage(): Promise<void> {
   await ensureEnglish(page);
 }
 
+// The light "corrupted session" fix, used once after an "unusual activity" refusal instead of a plain reload: clears
+// ONLY Flow's own cookies and site storage (flow.google.com, labs.google, the Flow API host) plus the cache, keeps the
+// Google account cookies so the user stays signed in, then reopens the same project. Proven 2026-10-30
+// (run_veo_loop.sh: 7 clips with 0 manual steps, where a plain reload had not helped). It does not touch reCAPTCHA or
+// pacing; the queue still retries a refused job only once and stops on a second refusal.
+// Throws when Flow comes back signed out: the user must sign in by hand (`npm run login`).
+const FLOW_COOKIE_DOMAINS = /(^|\.)(flow\.google\.com|labs\.google|aisandbox-pa\.googleapis\.com)$/i;
+const FLOW_ORIGINS = ["https://flow.google.com", "https://labs.google", "https://aisandbox-pa.googleapis.com"];
+
+export async function softResetFlowSession(): Promise<void> {
+  const page = await getFlowPage();
+  const project = /\/project\/[^/?#]+/.exec(page.url())?.[0];
+  const cdp = await page.context().newCDPSession(page);
+  const { cookies } = await cdp.send("Network.getAllCookies");
+  for (const c of cookies.filter((c) => FLOW_COOKIE_DOMAINS.test(c.domain.replace(/^\./, "")))) {
+    await cdp.send("Network.deleteCookies", { name: c.name, domain: c.domain, path: c.path });
+  }
+  await cdp.send("Network.clearBrowserCache");
+  for (const origin of FLOW_ORIGINS) {
+    await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" }).catch(() => {});
+  }
+  // A minimized or narrow window makes Flow switch to its mobile layout, where a long-press menu swallows clicks.
+  const { windowId, bounds } = await cdp.send("Browser.getWindowForTarget");
+  if (bounds.windowState !== "normal" || (bounds.width ?? 0) < 1200) {
+    if (bounds.windowState !== "normal") await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "normal" } });
+    await cdp.send("Browser.setWindowBounds", { windowId, bounds: { width: 1400, height: 1000 } });
+  }
+  await cdp.detach().catch(() => {});
+  await page.goto(inEnglish(new URL(project ?? "/", FLOW_URL).toString()), { waitUntil: "load", timeout: 60_000 });
+  await page.waitForTimeout(6000);
+  const url = page.url();
+  if (!/\/project\//.test(url) || /\/about|accounts\.google\.com/.test(url)) {
+    throw new Error(`Flow is signed out after the session reset (${url}). Sign in again with \`npm run login\` and open the project.`);
+  }
+  await ensureEnglish(page);
+  // After the reset Google shows its cookie notice bar (only "Understood", no decline) over the composer. Hide it on
+  // screen; never accept anything on the user's behalf.
+  await page
+    .evaluate(() => document.querySelectorAll<HTMLElement>(".glue-cookie-notification-bar").forEach((b) => (b.style.display = "none")))
+    .catch(() => {});
+}
+
 // Reloads Flow in English when it is showing in another language (a page the user opened by hand, or Flow redirecting
 // to an address without hl). Sign-in pages are left alone.
 export async function ensureEnglish(page: Page): Promise<void> {

@@ -308,6 +308,30 @@ server.registerTool(
 );
 
 server.registerTool(
+  "flow_music",
+  {
+    title: "Make music with Google Flow Music",
+    description:
+      "Make a song or an ad's background music with Google Flow Music (flowmusic.app, Lyria 3.5) in the Flow Chrome window, and download it (WAV by default). Describe it in plain words; for a bed under a voiceover ask for 'instrumental, no vocals', the mood and how it builds, and about how long. Needs the user signed in to Flow Music in that window (they log in themselves). Uses Flow Music's own credits, not Flow's.",
+    inputSchema: shapes.music,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_music", core.music(args))),
+);
+
+server.registerTool(
+  "flow_music_video",
+  {
+    title: "Make a music video with Google Flow Music",
+    description:
+      "Turn a song from the user's Flow Music library into a vertical music video with Flow Music's Producer, using a subject image (the cast and the product) so they stay identical in every shot. It makes PERFORMANCE footage (the cast singing and dancing to the song), not a story shot list: cut story shots over it in the edit. Spends Flow Music credits (about 12.5 per second at 720p): pass the amount the user approved as max_credits; the tool stops at the proposal card when the quote is higher.",
+    inputSchema: shapes.music_video,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_music_video", core.music_video(args))),
+);
+
+server.registerTool(
   "flow_transcribe",
   {
     title: "Hear the words in a video or audio file",

@@ -7,10 +7,11 @@ import { GEMINI_VOICES, geminiKey, saveGeminiKey, speakWithGemini } from "./gemi
 import { extractLastFrame } from "./chain.js";
 import { burnCaptions, captionedName, captionPages, captionSetup, previewCaptions, transcribe } from "./captions.js";
 import { captionStates, writeCapCut } from "./capcut.js";
-import { cutWords, placeShots, renderCut } from "./cutlist.js";
+import { cutWords, placeShots, renderCut, songWords } from "./cutlist.js";
 import { characterLook, createCharacter, downloadAsset, trashAsset, editCharacter, getFlowState, listAssets, listCharacters, rememberCharacter, runAgentBatch, runContinue, runEdit, runGeneration } from "./flow.js";
 import { JobQueue, type Job } from "./queue.js";
-import { reloadFlowPage } from "./chrome.js";
+import { softResetFlowSession } from "./chrome.js";
+import { composeSong, makeMusic, makeMusicVideo } from "./music.js";
 import { BIN, COMPUTER, IS_MAC, IS_WIN, moveToBin } from "./platform.js";
 import { TECHNIQUES, techniqueById } from "./techniques.js";
 
@@ -33,7 +34,7 @@ const sceneSchema = z.object({
     .optional()
     .describe("Model label as shown in Flow, e.g. 'Omni 1.1 Flash', 'Veo 3.1 - Fast', 'Veo 3.1 - Quality', 'Nano Banana Pro'. Images default to the newest Nano Banana (2.1 today); video omitted keeps Flow's current model."),
   aspect_ratio: z.enum(["16:9", "9:16", "1:1", "4:3", "3:4"]).optional().describe("Video supports 16:9 and 9:16 only."),
-  duration: z.union([z.literal(4), z.literal(6), z.literal(8), z.literal(10)]).optional().describe("Video length in seconds. Omni models only; Veo 3.1 clips are fixed at 8s."),
+  duration: z.number().int().min(3).max(15).optional().describe("Video length in seconds. Omni models only (Omni 1.1: 4/6/8/10; Omni 1.2: any 3-15, priced 3 credits a second up to 10 s and 6 after). Veo 3.1 clips are fixed at 8s."),
   resolution: z.enum(["360p", "720p"]).optional().describe("Video resolution. Omni models only."),
   max_credits: z.number().int().min(0).default(25).describe("Safety cap: the scene is skipped (nothing spent) if Flow quotes more credits than this."),
   variants: z.number().int().min(1).max(4).optional().describe("Outputs per prompt (each one spends credits). Default 1."),
@@ -198,7 +199,57 @@ export const shapes = {
       })
       .optional(),
     whoosh: z.boolean().default(true).describe("A whoosh under every flash and zoom entrance."),
+    soundtrack: z
+      .object({
+        file: z.string().min(1).describe("Absolute path of the song (WAV, MP3 or M4A)."),
+        from: z.number().min(0).default(0).describe("Seconds into the song where the cut starts, e.g. just before the first sung word."),
+        clip_volume: z.number().min(0).max(1).default(0).describe("The clips' own sound under the song: 0 = silent (music-video shots carry no dialogue)."),
+      })
+      .optional()
+      .describe(
+        "A song as the sound of the whole cut (song and music-video ads). The shots play on its clock (time each shot to the song's words from flow_transcribe), and captions come from its sung words; pass the lyrics as captions.text so they are spelled right. Video and words output only.",
+      ),
     music_volume: z.number().min(0).max(1).default(0.1).describe("CapCut only: volume of the library music saved in capcut/template.json (0.1 = -20 dB); 0 leaves it out."),
+  },
+  music: {
+    prompt: z
+      .string()
+      .min(1)
+      .max(2000)
+      .describe("What the music should be. For an ad bed say 'instrumental, no vocals', the mood and how it changes, the tempo, and about how long, e.g. 'about 3 minutes'."),
+    project: z.string().min(1).describe("Films folder to save the music into."),
+    name: z.string().default("music").describe("File name without extension."),
+    format: z.enum(["wav", "mp3", "m4a"]).default("wav"),
+    lyrics: z
+      .string()
+      .max(5000)
+      .optional()
+      .describe(
+        "Exact lyrics to SING (section tags like [Verse] or [Chorus: full horns, belt] allowed; (brackets) are sung by backing vocals). Goes through Flow Music's Compose panel, so the words are sung as written and `prompt` describes the sound. Never name real artists in `prompt` (Flow Music refuses the song): describe their sound instead. Always set `seconds`; size the lyrics to about 2 sung words per second (120 for 60 s) or lines get dropped. Always WAV, 5 credits.",
+      ),
+    bpm: z.number().int().min(50).max(220).optional().describe("Tempo for a sung song (Compose panel, advanced mode)."),
+    seconds: z.number().int().min(10).max(240).optional().describe("Length of a sung song (Compose panel). Without it Lyria stretches 60 s of lyrics into a 2-3 minute radio song with long instrumental breaks; with it the whole song is sung in that time."),
+    model: z
+      .enum(["Lyria 3.5", "Lyria 3 Pro"])
+      .default("Lyria 3 Pro")
+      .describe("Song model for a sung song. Lyria 3 Pro (default here) sang 81-85 % of the lyrics intelligibly in the 2026-11-04 tests; Lyria 3.5, Flow Music's own default, sang 52 % and once 1 %."),
+    title: z.string().max(80).optional().describe("Song title in Flow Music (sung songs); default the file name."),
+  },
+  music_video: {
+    song: z.string().min(1).describe("Exact title of a song already in the user's Flow Music library (e.g. one made with flow_music lyrics)."),
+    direction: z
+      .string()
+      .min(1)
+      .max(4000)
+      .describe("Cast, look, setting and mood. It follows the cast, look and mood, NOT a shot list: it makes performance footage."),
+    subject: z.string().optional().describe("Absolute path of a subject image: the cast and the product, which then stay identical in every shot."),
+    project: z.string().min(1).describe("Films folder to save the video into."),
+    name: z.string().default("music-video"),
+    portion: z
+      .string()
+      .optional()
+      .describe("Only this stretch of the song, e.g. '0:10 to 0:20'. Flow Music bills at least 10 s (~125 credits); one subject picture per ~10 s section steers each beat."),
+    max_credits: z.number().int().min(1).describe("Flow Music credits the user approved; nothing is generated when the proposal card quotes more."),
   },
   caption_preview: captionFields,
   captions: {
@@ -364,6 +415,8 @@ export interface Core {
   captions(a: Args<"captions">): Promise<unknown>;
   caption_setup(): Promise<unknown>;
   cut(a: Args<"cut">): Promise<unknown>;
+  music(a: Args<"music">): Promise<unknown>;
+  music_video(a: Args<"music_video">): Promise<unknown>;
 }
 
 // Flow's own voices: still offered when giving a character a voice, but narration no longer goes through Flow.
@@ -404,7 +457,7 @@ export class LocalCore implements Core {
     if (job.params.agent_scenes) return runAgentBatch(job);
     if (job.params.edit_asset) return runEdit(job);
     return runGeneration(job);
-  }, reloadFlowPage);
+  }, softResetFlowSession);
 
   async status({ detailed }: Args<"status">) {
     const flow = await getFlowState(detailed && !this.queue.busy);
@@ -571,12 +624,38 @@ export class LocalCore implements Core {
   }
 
   // One cut list, two ways out: a finished video (rendered here) or a CapCut project an editor finishes.
-  async cut({ project, name, shots, output, captions, whoosh, music_volume }: Args<"cut">) {
+  async music({ prompt, project, name, format, lyrics, bpm, seconds, model, title: songTitle }: Args<"music">) {
+    const dir = projectDir(project);
+    mkdirSync(dir, { recursive: true });
+    const stem = name.replace(/[^\w.-]+/g, "_");
+    if (lyrics) {
+      const sung = await composeSong({ title: songTitle ?? stem, lyrics, sound: prompt, bpm, seconds, model }, dir, stem);
+      return { ...sung, note: "Sung with these exact lyrics in Google Flow Music. flow_transcribe it to time each line; flow_music_video turns it into performance footage." };
+    }
+    const { title, file } = await makeMusic(prompt, dir, stem, format);
+    return { title, file, note: "Made in Google Flow Music. Use it as flow_assemble's music, or under a flow_cut edit." };
+  }
+
+  async music_video({ song, direction, subject, project, name, portion, max_credits }: Args<"music_video">) {
+    const dir = projectDir(project);
+    mkdirSync(dir, { recursive: true });
+    const made = await makeMusicVideo({ song, direction, subject, portion, maxCredits: max_credits }, dir, name.replace(/[^\w.-]+/g, "_"));
+    return { ...made, note: "Ends with a ~3 s 'Made with Google Flow Music' card; trim it in the edit." };
+  }
+
+  async cut({ project, name, shots, output, captions, whoosh, soundtrack, music_volume }: Args<"cut">) {
+    if (soundtrack && (output === "capcut" || output === "both")) throw new Error("A cut on a soundtrack renders as a video (or its words) only; the CapCut export does not carry the song yet.");
     const dir = projectDir(project);
     mkdirSync(dir, { recursive: true });
     const placed = await placeShots(shots, 24);
     const last = placed[placed.length - 1];
-    const words = captions || output === "words" ? await cutWords(placed, captions?.language ?? "en") : [];
+    const language = captions?.language ?? "en";
+    const words =
+      captions || output === "words"
+        ? soundtrack
+          ? await songWords(soundtrack.file, soundtrack.from, last.start + last.length, language)
+          : await cutWords(placed, language)
+        : [];
     if (output === "words") {
       return {
         duration: Number((last.start + last.length).toFixed(3)),
@@ -590,7 +669,7 @@ export class LocalCore implements Core {
     if (output === "video" || output === "both") {
       const film = join(dir, `${stem}.mp4`);
       const raw = captions ? join(dir, `${stem}-nocaptions.mp4`) : film;
-      await renderCut(shots, raw, { whoosh });
+      await renderCut(shots, raw, { whoosh, soundtrack });
       if (captions) {
         const burned = await burnCaptions(raw, { ...captions, words }, film);
         rmSync(raw, { force: true });

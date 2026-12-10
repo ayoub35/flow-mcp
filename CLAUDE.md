@@ -32,6 +32,10 @@ OmniFlow (lingoflow.pro/omniflow), using subscription credits instead of the API
 - Settings popover (radios): Image|Video · Frames|Ingredients (video) · aspect (video 16:9, 9:16; image
   also 4:3, 1:1, 3:4) · `Select model family` menu · 360p|720p and 4s|6s|8s|10s (Omni only) · x1–x4 ·
   live quote as a link "<N> credits". The trigger click sometimes does not open it: retry.
+- 2026-12-07 popover: Image|Video radios · `Aspect ratio: 4:5` BUTTON opening a menu of menuitemradio
+  "1:1 Profile", "16:9 Widescreen", "9:16 Stories", "3:4 Portrait", "4:5 Social" ... (14 ratios) → `pickAspect` ·
+  "Thinking level" Low|Medium|High · x1–x4 · no model menu for images (trigger shows the model, e.g. Nano Banana 2.1).
+  Agent "Image defaults" page: radiogroup "Model" (Pro / 2 Lite / 2.1), the same Aspect ratio dropdown, outputs, thinking.
 - Models/cost x1: Omni 1.1 Flash 7 (4s) / 12 (8s) · Veo 3.1 Lite 10 · Fast 20 · Quality 100 · images 0.
 - Upload: `Add media menu` → `Upload` fires a filechooser; asset name = file name, so we upload as
   `fm-<jobid>-<label>.ext`. Pickers (`Start`, `End`, ingredients) show listbox `Asset list`; clicking an
@@ -48,6 +52,82 @@ OmniFlow (lingoflow.pro/omniflow), using subscription credits instead of the API
   ("Describe how to edit this video…", Omni 1.1 Flash, `Start generation`) = basis for `flow_edit`;
   a scene timeline with `Add clip` (native stitching), `Save frame`, `Download media`, history strip of
   project assets, `Done editing scene`, and `Back button to go to previous page`. Not automated yet.
+
+## Ad Studio (`src/ads/`, `studio/ads.html`, `npm run ads`, port 8790)
+
+StefanBrain-style ad panel on top of the same queue (built 2026-11-01). `engine.ts` becomes owner or RemoteCore client
+exactly like studio.ts, validates every call through `shapes`, and calls `openProject("Ad Studio")` (flow.ts) before any
+generation when no Flow project is open. `brain.ts` drives gemini.google.com in its own window of the Flow Chrome
+(no API, the user's rule): textbox "Enter a prompt for Gemini", "Open mode picker, currently <model>" with menuitems
+"3.1 Pro Advanced reasoning" / "3.8 Flash" / "4 Argon", "Temporary chat", replies in <model-response>, a "Stop..." button
+while streaming; one question at a time. The bundled Claude CLI on Windows is also not logged in ("Not logged in").
+Images: concepts (Gemini) → one composer image job each with the product photos as references → `compose.ts` sets
+native captions in HTML (drawPicture) in the four approved type styles; designed formats keep the model's own text.
+Videos: script (Gemini) → review/approve in the panel (Produce now, or `scheduledAt`, e.g. "Tomorrow 9:00" after a flag;
+adstudio.ts starts due ones every 30 s and on launch) → cast portraits (Nano Banana Pro) + Flow characters → Omni takes
+(720p talk shots, 360p voiceover takes, sound only; paid clips BEFORE the free keyframes, so they run early in the day)
+→ one agent batch of keyframes → Omni I2V / Veo Lite motion →
+Flow Music → `render.ts` (per-shot segments, Ken Burns stills, sidechain-ducked music, -14 LUFS) → burnCaptions with
+the takes' own word times. Every step skips what `made` already holds, so Resume never pays twice. Data:
+`Downloads/Flow/Ad Studio/studio.json`. The editor was checked offline on Jar Police takes (1080x1920, -14.5 LUFS).
+SONG ADS (`songs.ts`, built 2026-11-02; Flow Music credits only, Flow untouched): script = sections of exactly 2 sung
+lines sharing a `beat` and one `visual` → cast picture (Gemini, product photo attached) → one Gemini picture per
+section from the cast picture → `composeSong` with [Verse n]/[Pre-Chorus]/[Chorus] tags → whisper + alignText times
+every line (a take with <50 % of the words heard is sung again; since 2026-11-04 on Lyria 3 Pro with the length set and
+Stefan-style parody lyrics at ~2 words/s) → one `makeMusicVideo` per section, portion in whole
+seconds, cap = 12.5 credits/s; `onConfirmed` stores the Producer chat in `made.rendering` so a restart resumes it with
+`resumeMusicVideo` instead of paying again → `lineUp` (median word gap) finds each video's place in the song → cut on
+the song's clock (`hold` segments, never slowed; the ~3 s Flow Music outro is cut), offer set on the film's last frame
+for the sung CTA, `songMix`, karaoke captions at 74 %. `songMode: "story"` = one take of the whole song from the cast
+picture, no lip-sync (the prompt people suggested to the user). Checked 2026-11-02 on the By The Hour files: offsets
+0.02 / 14.92 s for portions asked at 0 / 15 s. Lyria opened a take on a 7.8 s intro despite "no intro": the ad starts
+0.35 s before the first sung word (`songStart`). Test runs belong under a SHORT data folder (FLOW_MCP_OUTPUT): Chrome
+cancelled a song download into the ~250-character scratchpad path, and Git Bash heredocs stripped `\\` from a test's
+Windows paths, so a missing file made the song step compose a real song (a few credits). Use forward slashes.
+
+## Flow Music for song ads (mapped live 2026-11-01, PLUS plan, 10,573 Flow Music credits)
+
+- COMPOSE PANEL (session page; on the home page its button is covered by another layer): textbox "Lyrics" (sung as
+  given), switch "Toggle instrumental mode", textbox "Sound description", switch "Toggle advanced sound mode" ->
+  Dynamics, BPM, Length (seconds), Seed (each a textbox "Auto"), Model "Lyria 3.5"; Details: title, Upload image,
+  Prompt image; "Generate". Shows 'Creating "<title>"... NN%'; a 68 s song took ~30 s. Test: short lyrics (55 words for
+  "about 35 seconds" in the sound text, Length left Auto) came back 68 s with a 10 s intro, its own repeats and the
+  chorus twice. Fill the length with lyrics (~2.5 words/s) and set Length.
+- STEMS: song menu "Split stems" builds a stems view (drums, bass, other, vocals; "Options for <stem> track" ->
+  "Download stem"; "Download tracks (zip)"). Both the zip and "Download stem" downloads were CANCELLED by Chrome right
+  after every byte arrived (CDP downloadProgress: completed bytes then "canceled"), unlike the song's WAV. Unsolved.
+- MUSIC VIDEO: sidebar "Music videos" -> "New music video" (or home "Make video") opens a Producer chat: pick a library
+  track, optional subject image, style image (it can generate one), a concept prompt, lyrics on screen yes/no, 9:16 or
+  16:9, up to 2 minutes, then a proposal card ("Generate music video": song, prompt, images, Display lyrics,
+  Aspect ratio, Resolution 720p, Duration, "Estimated credits") with buttons "Let's generate the video" / "Tweak the
+  lyrics first" / "Try a different visual style". 67.8 s at 720p was quoted 848 credits. NOT generated yet: the user's
+  OK on credits comes first. Image upload: "Add audio or image" -> menu Recording / Audio / Image -> filechooser.
+
+- SONG LAB (2026-11-04, 7 songs x 5 credits, files in Downloads/Flow/Song Lab; full recipe in the song-ad skill's
+  references/flow-music.md): same brief + lyric as Stefan's Eleven Music "Sour Smell Stomp". Without Length, Lyria made
+  134-151 s radio songs (20 s intro, a line per 2 bars, long breaks); WITH Length (it works: the 2nd "Auto" box, label
+  "Length") the song lands within 1-2 s, hook in the first second. Lyria 3 Pro sang 81-85 % of the words, Lyria 3.5
+  52 % (1 % with Length set), so sung songs default to 3 Pro. Lyria fills the length with whatever words it gets:
+  ~2 words/s is clean, more gets the last section dropped (Eleven Music sings ~2.7). Real artist names in the sound
+  description -> "Something went wrong" toast after ~1.7 s, nothing charged; composeSong now throws on it. Model menu:
+  button named after the current model -> "Lyria 3.5 Top performing, flagship model" / "Lyria 3 Pro Legacy model".
+  Chat settings: Instrument (same two), Ghostwriter Standard/Pro ("Deep thinking lyric composition"), Producer
+  Standard/Fast. Audio upload (hidden input "Upload audio file") analysed ~2.3 min then failed "try uploading again
+  later" for every file that day. Library moved to /library/my-songs. A closed Compose panel keeps its fields "visible"
+  (0 px wide past the right edge): check the Lyrics box's size. The user's AdSpy tool shares this Chrome window and
+  navigated the Flow Music tab away mid-song: song work needs the window to itself.
+- IMAGE-DRIVEN SECTIONS WORK (2026-11-01, 125 credits): a Gemini picture of the exact story beat (the cast at the
+  mirror tucking the paper towel), given as the music video's SUBJECT image with `portion` 0:00-0:10 and a one-line
+  direction, came back as that beat (paper towel, then the hair dryer for the next line), the cast identical, and the
+  lead SINGING the line with changing mouth shapes in time with the song. A text-only shot list was ignored twice.
+  Minimum charge is 10 s (a 0:00-0:05 portion was quoted 125, the same as 10 s). So: one picture per ~10 s section.
+- FLOW UPLOAD TYPES (read 2026-11-01 from the composer's file chooser, nothing uploaded): accept=".png,.jpg,.jpeg,.webp,
+  .gif,.heif,.heic,.mp4,.m4v,.mov,.3gp,.avi" (multiple). No .mp3/.wav: audio can only ride inside a video file. The
+  ingredient picker tabs are All, Images, Videos, Voices, Characters, Uploads. Flow titles an uploaded VIDEO without its
+  extension and never gives it data-media-id; waitForUpload/uploadAsset handle both since 2026-11-01.
+  Omni + a video ingredient (a still of the cast with a song section as its sound) is treated as a SPEECH EDIT of that
+  video, not lip-sync from audio: failed twice with "Unable to edit the speech in this video" (not charged, second
+  account). Singing in sync comes from Flow Music's music video instead (see IMAGE-DRIVEN SECTIONS).
 
 ## Status
 
@@ -553,6 +633,13 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   Same evening, a few minutes after that refusal, the user asked to retry: clip 1 alone went through, then clips 2-6
   were queued; clip 2 went through and clip 3 was refused again (4-6 cancelled). So on a high-volume day the account
   allows only a couple of generations at a time before refusing again; stop for the day rather than retrying.
+  Confirmed 2026-10-26 evening: a page reload plus a 5-minute pause did not help either - the first job after it was
+  refused at once (nothing charged). Once a reload has been followed by a refusal, only a new day clears it.
+  Same evening, after a 20-minute pause and a reload, 11 video takes in a row went through before the next refusal; then
+  free IMAGES were refused too (the 3rd single image after two agent batches that had each doubled into 12 generations).
+  So at the end of a very heavy day (well over 80 generations) images are not a safe fallback either. The agent-batch
+  doubling (matching fails on one tile -> every scene re-made one by one) adds real volume: until the covered-tile fix is
+  loaded, prefer single image jobs over agent batches on a heavy day.
 - STILL FLAGGED THE NEXT MORNING (2026-10-26): about 38 free images through agent mode went through without a single
   refusal (statics, 4 characters, 20 keyframes), then the FIRST video clip of an 18-clip queue was refused at once
   (credits unchanged at 784; the queue cancelled the other 17 as designed). Both days the images kept working while
@@ -570,6 +657,23 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   cancels the rest exactly as before. Never widen this into repeated retries or anything that disguises the browser:
   that would be evading the abuse check. Offline-tested with a fake runner (once -> retried and done; twice in a row ->
   stopped, rest cancelled; two separate refusals -> one reload each).
+  2026-11-16, at the USER's request: the hook is now chrome.ts softResetFlowSession instead of the plain reload. It
+  clears only Flow's cookies, site storage and the cache (Google sign-in kept), restores a minimized window, reopens
+  the same project in English and hides (never accepts) the cookie notice bar. This is the "corrupted session" fix the
+  user found on 2026-10-30 (run_veo_loop.sh, 7 clips with 0 manual steps). Same hard limit: once per job, a second
+  refusal stops the queue. If Flow comes back signed out, the hook throws, the job fails with that message and the rest
+  of the queue is cancelled; the user signs in with `npm run login` and the agent re-queues with flow_retry.
+- FLOW MUSIC (2026-10-26, found through Flow's Tools page; the user pointed at flowmusic.app): Google Flow Music,
+  Lyria 3.5, a chat-based music maker on the same Google account. The USER signs in (Log in / Sign up are theirs; the
+  cookie notice too). Mapped live: textbox "Chat message", button "Send message", "Stop generating" while busy, a song
+  card whose buttons are "<verb> <title>"; "More options for <title>" -> Download -> submenu Download video / Get stems /
+  M4A / MP3 / WAV. The submenu closes when the pointer cuts the corner (a keyboard ArrowRight + Enter "worked" but no
+  download ever started), so the pointer slides straight across. Chrome is pointed at our own folder with
+  Browser.setDownloadBehavior and the file is taken by the guid in Browser.downloadProgress. A half-open Radix menu sets
+  aria-hidden on the page and hides every button from getByRole until the page is reloaded. Built as flow_music
+  (src/music.ts, makeMusic + downloadSong). Verified: a 2:56 instrumental appeared in about 30 s; downloadSong fetched
+  it as MP3 (175.5 s) through the tool code. The generate-and-wait half of makeMusic was mapped live but has not been
+  run end to end through the tool yet.
 - PROMPT BOX COVERS THE GRID (2026-10-26, spotted by the user): Flow's composer floats over the bottom of the grid; in
   the tool's Chrome window (1052x810) it hides most of the third row. hoverTile moved the pointer to a tile's centre,
   which for those tiles landed on the composer, so the tile's toolbar never appeared and "Reuse prompt" timed out.
@@ -617,6 +721,19 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   caption states, zooms aimed at faces, transitions, card, end card, music, whooshes. NOT verified: a PC whose CapCut
   never downloaded those library items (the writer notes it). Tool: flow_cut (output words|video|capcut|both),
   verified through LocalCore.cut on a 3-shot cut. scripts/checkdraft-style check: no overlaps, every ref resolves.
+- VOICEOVER ADS (2026-10-26, the 3:01 "Jar Police" story ad): flow_cut only takes clips that carry their own sound;
+  it has no voiceover track and no music. The ad was made by pre-rendering one segment per voice line (its pictures cut
+  0.1 s before the word that starts each shot, stills with a slow zoompan push, clips slowed to no less than 0.85x then
+  holding their last frame, plus that line's audio) and stringing the segments. TWO TRAPS: (1) renderCut CUT THE FILM
+  SHORT - 25 pre-rendered segments came out 47 s long while it reported 181 s (6 segments -> 15 s; ffmpeg warned
+  "Queue input is backward in time" / non-monotonic DTS in the concat filter's audio). Joining the segments with the
+  concat DEMUXER (-c copy) plus a sample-exact audio concat (atrim end_sample, asetpts=N/SR/TB) gave exactly 181.042 s,
+  and burnCaptions on that worked. Always ffprobe a render against its expected length. (2) A single-pass dynamic
+  loudnorm over voice + music pumps the music back up in pauses (music-only stretches came out ~4 dB under speech).
+  Level the voice to -16 LUFS and the music 16 LU under it, duck with sidechaincompress, then ONE linear gain to -14
+  (two-pass loudnorm): music-only stretches then sit 12 LU under speech. Also: whisper pins a take's first word to 0
+  even after 1.1 s of hiss; measure leading quiet with 50 ms RMS windows, not silencedetect (which noise peaks fool).
+  Worth building into flow_cut: voice lines + shots per line + a music bed, so the next ad runs through the tool.
 - LOW DISK = LOW MEMORY on this PC (2026-10-26): C: had 0.2-0.3 GB free, so Windows could not grow the page file; with
   CapCut open (2.3 GB) x264 died with "malloc of size 7281920 failed". renderCut now keeps the full ffmpeg log next to
   the output and quotes the real error line. Scripts that call drawPicture/burnCaptions and then process.exit() leave
